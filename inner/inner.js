@@ -1,5 +1,6 @@
 'use strict'
 const endpoint='https://maxhuyzsiifplqsigxxv.supabase.co',key='sb_publishable_D883xRTC7G5iOsB9i_wzSA_ythjoobx'
+let mailReady=false;
 let token=sessionStorage.innerToken||'',me,people=[],companies=[],tasks=[],entries=[],scope='',page='Home',filter='Open',factor='',previewURL='',busy=false
 
 const bar=(a,b='')=>'<div class=bar><h2>'+a+'</h2>'+b+'</div>',card=t=>'<section class=card>'+t+'</section>',row=(t,s,b='',m='')=>'<div class=row>'+m+'<div><b dir=auto>'+esc(t)+'</b><small dir=auto>'+esc(s)+'</small></div>'+b+'</div>',brand='<div class="brand flex"><span class=logo></span>INNER</div>',blank=t=>'<p class=hint>'+esc(t)+'</p>'
@@ -53,15 +54,16 @@ function challenge(id,qr=''){pop('Two-step verification',(qr?'<p class=hint>Scan
 async function enroll(){try{let f=await api('/auth/v1/factors',{factor_type:'totp',friendly_name:'INNER '+Date.now(),issuer:'INNER'});challenge(f.id,f.totp.qr_code)}catch(e){pop('Authenticator',esc(e.message))}}
 async function sync(){let id=await api('/rest/v1/rpc/inner_connect',{});if(!id){clearSession();throw Error('No active INNER invitation for this account.')}
  let data=await Promise.all(['people?order=name','companies?order=name','tasks?order=due','entries?order=created.desc'].map(x=>rest(x)))
- if(!token)return;[people,companies,tasks,entries]=data;me=person(id);if(!me){clearSession();return}if(!owner())scope=me.company;render()}
+ if(!token)return;[people,companies,tasks,entries]=data;me=person(id);if(!me){clearSession();return}if(!owner())scope=me.company;mailReady=owner()&&await api('/rest/v1/rpc/inner_mail_ready',{});if(token&&me)render()}
 async function refresh(){try{await sync()}catch(e){pop('Refresh failed',esc(e.message))}}
 function go(p,s=scope){page=p;scope=s;filter='Open';$('modal').close();render();scrollTo(0,0)}
 function form(title,html,run,action='Save'){pop(title,'<form id=edit class=stack>'+html+'<button class=primary>'+action+'</button><span id=warning class=alert role=alert></span></form>');$('edit').onsubmit=async e=>{e.preventDefault();if(busy)return;busy=true;let f=e.target,b=f.querySelector('.primary');b.disabled=true;try{await run(Object.fromEntries(new FormData(f)));$('modal').close();await refresh()}catch(e){if($('warning'))$('warning').textContent=e.message}finally{busy=false;b.disabled=false}}}
 function newTeam(role){let leads=people.filter(p=>p.role==='manager'&&p.active&&visible(p)).map(p=>({...p,name:comp(p.company).name+' · '+p.name}))
  if(role==='member'&&!leads.length){pop('Add member',blank('Add a manager to this company first.')+btn('Add manager',"newTeam('manager')",'primary'));return}
- form('Add '+role,field('Full name','name')+field('Email','email','email')+(role==='manager'?choose('Company','company',companies,scope):choose('Reports to','lead',leads))+blank('After saving, choose Manage → Prepare email invitation.'),f=>rest('people',{...f,name:f.name.trim(),email:f.email.trim().toLowerCase(),role,company:f.company||person(f.lead).company}))}
+ form('Add '+role,field('Full name','name')+field('Email','email','email')+(role==='manager'?choose('Company','company',companies,scope):choose('Reports to','lead',leads))+blank(mailReady?'INNER will email this person a one-time link within a few minutes. Check the email before saving.':'Automatic email is not connected yet. Save first, then open Manage to prepare a manual invitation.'),f=>rest('people',{...f,name:f.name.trim(),email:f.email.trim().toLowerCase(),role,company:f.company||person(f.lead).company}),mailReady?'Add and send invitation':'Save')}
 function teamDetail(id){
  let p=person(id)
+ if(mailReady&&p.active&&!p.account&&!paused(p))return mailDialog(p)
  pop(esc(p.name),row(p.email,comp(p.company).name+' · '+p.role)+(!paused(p)&&!p.account?'<div class=stack><p class=hint>Prepare an invitation, then send it from your email app. A new link replaces the previous one and expires in 48 hours.</p>'+btn('Prepare email invitation',"prepareInvite('"+id+"')",'primary')+btn('Revoke invitation',"prepareInvite('"+id+"',true)",'')+'</div>':'')+'<br>'+btn(p.active?'Pause access':'Restore access',"activePerson('"+id+"')",''))
 }
 async function prepareInvite(id,cancel=false){
@@ -81,7 +83,7 @@ async function prepareInvite(id,cancel=false){
 async function copyInvite(){let i=$('invText');i.select();try{await navigator.clipboard.writeText(i.value);$('copyStatus').textContent='Copied'}catch{$('copyStatus').textContent='Copy the selected text and paste it into your email.'}}
 async function activePerson(id){try{await rest('people',{active:!person(id).active},'?id=eq.'+id);$('modal').close();await refresh()}catch(e){pop('Access',esc(e.message))}}
 function team(){let list=people.filter(p=>visible(p)&&p.role==='manager')
- function line(p){return row(p.name,comp(p.company).name+' · '+(paused(p)?'Paused':p.account?'Active':'Pending activation'),owner()?btn('Manage',"teamDetail('"+p.id+"')",''):'','<span class=avatar>'+esc(p.name[0])+'</span>')}
+ function line(p){return row(p.name,comp(p.company).name+' · '+(paused(p)?'Paused':p.account?'Active':mailStatus(p)),owner()?btn('Manage',"teamDetail('"+p.id+"')",''):'','<span class=avatar>'+esc(p.name[0])+'</span>')}
  return (owner()?'<div class=wrap>'+btn('Add manager',"newTeam('manager')",'primary',12)+btn('Add member',"newTeam('member')",'',12)+'</div>':'')+(list.map(p=>card(line(p)+'<br><small>MEMBERS</small>'+(people.filter(x=>x.lead===p.id).map(line).join('')||blank('No members assigned.')))).join('')||card(blank('Add a manager to start assigning tasks.')))}
 function addTask(){let a=people.filter(p=>visible(p)&&p.role!=='owner'&&!paused(p)).map(p=>({...p,name:p.name+' · '+p.role+' · '+comp(p.company).name}))
  if(!a.length){go('Team');return newTeam('manager')}
@@ -122,3 +124,22 @@ function render(){if(!me)return
 document.addEventListener('click',e=>{if(!e.target.closest('aside,nav,header'))$('side')?.classList.remove('show')})
 if(invitation)login();else if(token)start();else login()
 
+
+function mailStatus(p){
+ if(!mailReady||!p.mail_status)return 'Pending activation'
+ if(p.mail_status==='Sent'&&Date.now()-Date.parse(p.mail_updated)>48*3600000)return 'Link expired'
+ return ({Queued:'Email queued',Sending:'Sending email',Sent:'Email sent · Awaiting activation',Failed:'Email failed',Revoked:'Link revoked',Unconfirmed:'Delivery unconfirmed'})[p.mail_status]||'Pending activation'
+}
+function mailDialog(p){
+ const id=p.id
+ pop(esc(p.name),row(p.email,mailStatus(p))+'<div class=stack>'+blank('A fresh invitation replaces the last link. The new link is valid for 48 hours and can be used once.')+btn(p.mail_status?'Resend invitation':'Send invitation',"queueMail('"+id+"',false)",'primary')+btn('Revoke invitation',"queueMail('"+id+"',true)",'')+btn('Pause access',"activePerson('"+id+"')",'red')+'</div>')
+}
+async function queueMail(target,cancel){
+ if(busy||!owner())return
+ busy=true
+ try{
+ await api('/rest/v1/rpc/inner_queue_mail',{target,cancel})
+ await sync()
+ pop(cancel?'Invitation revoked':'Email queued',blank(cancel?'The link is no longer valid.':'INNER will send this invitation automatically. Refresh Team to check its status.'))
+ }catch(e){pop('Invitation unavailable',esc(e.message))}finally{busy=false}
+}
